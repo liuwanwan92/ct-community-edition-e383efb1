@@ -1,0 +1,5 @@
+reporting: DISABLED
+jenkins: DISABLED
+sonarqube: ENABLED
+selenoid: ENABLED
+mcloud: ENABLED

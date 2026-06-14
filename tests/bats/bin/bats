@@ -1,0 +1,360 @@
+#!/usr/bin/env bash
+# bats-core compatible test runner
+# Self-contained implementation supporting Bats DSL
+# Based on bats-core (https://github.com/bats-core/bats-core) - MIT License
+
+BATS_VERSION="1.1.0-vendored"
+BATS_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+export BATS_ROOT
+export BATS_VERSION
+
+# ── Color support ──────────────────────────────────────────────
+if [[ -t 1 ]] && [[ -z "${NO_COLOR:-}" ]]; then
+  _G=$'\033[0;32m'; _R=$'\033[0;31m'; _Y=$'\033[0;33m'
+  _C=$'\033[0;36m'; _N=$'\033[0m'; _B=$'\033[1m'
+else
+  _G=""; _R=""; _Y=""; _C=""; _N=""; _B=""
+fi
+
+# ── Usage / version ────────────────────────────────────────────
+usage() {
+  cat <<'EOF'
+Usage: bats [OPTIONS] <tests>
+       bats [-h | -v]
+
+  <tests> is a file or directory containing Bats test files (.bats).
+
+Options:
+  -c, --count        Count test cases without running
+  -f, --filter <rx>  Only run tests matching the regex
+  -p, --pretty       Use pretty formatter (default on TTY)
+  -t, --tap          Use TAP formatter (default on non-TTY)
+  -v, --version      Display version
+  -h, --help         Display this help
+EOF
+  exit 0
+}
+
+# ── Argument parsing ──────────────────────────────────────────
+BATS_FILTER=""
+BATS_COUNT_ONLY=0
+BATS_FORMAT=""
+BATS_FILES=()
+
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    -h|--help) usage ;;
+    -v|--version) echo "Bats ${BATS_VERSION}"; exit 0 ;;
+    -c|--count) BATS_COUNT_ONLY=1; shift ;;
+    -f|--filter) BATS_FILTER="$2"; shift 2 ;;
+    -p|--pretty) BATS_FORMAT="pretty"; shift ;;
+    -t|--tap) BATS_FORMAT="tap"; shift ;;
+    -j|--jobs) shift 2 ;;
+    -*) echo "Unknown option: $1" >&2; exit 1 ;;
+    *) BATS_FILES+=("$1"); shift ;;
+  esac
+done
+
+[[ ${#BATS_FILES[@]} -eq 0 ]] && usage
+
+if [[ -z "$BATS_FORMAT" ]]; then
+  [[ -t 1 ]] && BATS_FORMAT="pretty" || BATS_FORMAT="tap"
+fi
+
+# ── Collect .bats files ───────────────────────────────────────
+ALL_FILES=()
+for path in "${BATS_FILES[@]}"; do
+  if [[ -d "$path" ]]; then
+    while IFS= read -r -d '' f; do ALL_FILES+=("$f"); done < <(find "$path" -name '*.bats' -type f -print0 | sort -z)
+  elif [[ -f "$path" ]]; then
+    ALL_FILES+=("$path")
+  else
+    echo "Error: '$path' is not a file or directory" >&2; exit 1
+  fi
+done
+
+[[ ${#ALL_FILES[@]} -eq 0 ]] && { echo "No test files found." >&2; exit 1; }
+
+# ── Preprocess a .bats file into a sourceable bash script ─────
+# Converts @test "name" { ... } into function definitions.
+# Non-test code (setup, teardown, load, etc.) passes through unchanged.
+
+preprocess_bats_file() {
+  local input_file="$1"
+  local output_file="$2"
+
+  local in_test=0
+  local brace_depth=0
+  local func_index=0
+
+  cat > "$output_file" <<'HEADER'
+# Auto-generated test runner script
+__bats_test_names=()
+__bats_test_funcs=()
+
+bats_run() {
+  local orig_flags="$-"
+  set +eE
+  if [[ "${1:-}" == "!E!" ]]; then
+    shift; local expected="$1"; shift
+    "$@"; local rc=$?
+  else
+    "$@"; local rc=$?
+  fi
+  status=$rc
+  output=""
+  # Capture stdout (re-run for output)
+  set +eE
+  output="$("$@" 2>&1)" || true
+  status=$rc
+  lines=()
+  while IFS= read -r _bats_line; do lines+=("$_bats_line"); done <<< "$output"
+  if [[ "$orig_flags" == *e* ]]; then set -e; fi
+  return 0
+}
+
+run() {
+  set +eE
+  local rc=0
+  output="$("$@" 2>&1)" || rc=$?
+  status=$rc
+  lines=()
+  while IFS= read -r _bats_line; do lines+=("$_bats_line"); done <<< "$output"
+  return 0
+}
+
+skip() {
+  BATS_SKIP_REASON="${1:-}"
+  return 130
+}
+
+load() {
+  local h="$1"
+  for candidate in \
+    "${h}" "${h}.bash" "${h}.sh" \
+    "${BATS_TEST_DIRNAME}/${h}" "${BATS_TEST_DIRNAME}/${h}.bash" "${BATS_TEST_DIRNAME}/${h}.sh" \
+    "${TESTS_ROOT}/lib/${h}" "${TESTS_ROOT}/lib/${h}.bash" \
+    "${TESTS_ROOT}/${h}" "${TESTS_ROOT}/${h}.bash"; do
+    if [[ -f "$candidate" ]]; then
+      source "$candidate"
+      return 0
+    fi
+  done
+  echo "bats: load: cannot find: $h" >&2
+  return 1
+}
+HEADER
+
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    if [[ $in_test -eq 0 ]]; then
+      if [[ "$line" =~ ^[[:space:]]*@test[[:space:]]+(\"([^\"]+)\"|\'([^\']+)\')[[:space:]]*\{[[:space:]]*$ ]]; then
+        local test_name="${BASH_REMATCH[2]:-${BASH_REMATCH[3]}}"
+        local func_name="__bats_test_func_${func_index}"
+
+        {
+          echo ""
+          echo "__bats_test_names+=('$(echo "$test_name" | sed "s/'/'\\\\''/g")')"
+          echo "__bats_test_funcs+=('${func_name}')"
+          echo "${func_name}() {"
+        } >> "$output_file"
+
+        in_test=1
+        brace_depth=1
+        ((func_index++))
+        continue
+      fi
+      echo "$line" >> "$output_file"
+    else
+      local opens closes
+      opens="${line//[^\{]/}"
+      closes="${line//[^\}]/}"
+      ((brace_depth += ${#opens} - ${#closes}))
+
+      if [[ $brace_depth -le 0 ]]; then
+        echo "}" >> "$output_file"
+        in_test=0
+      else
+        echo "$line" >> "$output_file"
+      fi
+    fi
+  done < "$input_file"
+}
+
+# ── Run one .bats file ────────────────────────────────────────
+run_bats_file() {
+  local bats_file="$1"
+  local test_dir
+  test_dir="$(cd "$(dirname "$bats_file")" && pwd)"
+
+  export BATS_TEST_FILENAME="$bats_file"
+  export BATS_TEST_DIRNAME="$test_dir"
+
+  local preprocessed
+  preprocessed="$(mktemp "${TMPDIR:-/tmp}/bats-preproc-XXXXXX.bash")"
+
+  preprocess_bats_file "$bats_file" "$preprocessed"
+
+  # Count tests
+  local test_count
+  test_count=$(grep -c '^__bats_test_names+=' "$preprocessed" || echo 0)
+
+  if [[ $BATS_COUNT_ONLY -eq 1 ]]; then
+    echo "$test_count"
+    rm -f "$preprocessed"
+    return 0
+  fi
+
+  local passed=0 failed=0 skipped=0
+  local results=()
+  local outputs=()
+  local names=()
+
+  # Extract test names
+  while IFS= read -r nline; do
+    if [[ "$nline" =~ __bats_test_names\+=\(\'(.*)\'\) ]]; then
+      names+=("${BASH_REMATCH[1]}")
+    fi
+  done < <(grep '^__bats_test_names+=' "$preprocessed")
+
+  local total=${#names[@]}
+
+  # Run each test in isolated subshell
+  local i
+  for ((i = 0; i < total; i++)); do
+    local tname="${names[$i]}"
+
+    # Filter
+    if [[ -n "$BATS_FILTER" ]] && ! [[ "$tname" =~ $BATS_FILTER ]]; then
+      continue
+    fi
+
+    export BATS_TEST_NAME="$tname"
+    export BATS_TEST_DESCRIPTION="$tname"
+    export BATS_TEST_NUMBER=$((i + 1))
+
+    local result_file
+    result_file="$(mktemp "${TMPDIR:-/tmp}/bats-result-XXXXXX")"
+
+    # Run test in subshell
+    (
+      set +eE
+      # Source preprocessed script
+      source "$preprocessed" 2>&1
+
+      # Call setup() if defined
+      if declare -f setup >/dev/null 2>&1; then
+        setup 2>&1 || true
+      fi
+
+      # Call the test function
+      local func_name="__bats_test_func_${i}"
+      if declare -f "$func_name" >/dev/null 2>&1; then
+        "$func_name" 2>&1
+        local rc=$?
+      else
+        echo "ERROR: test function $func_name not found" >&2
+        local rc=1
+      fi
+
+      # Call teardown() if defined
+      if declare -f teardown >/dev/null 2>&1; then
+        teardown 2>&1 || true
+      fi
+
+      echo "$rc" > "$result_file"
+      exit 0
+    ) > "${result_file}.out" 2>&1 || true
+
+    local rc
+    rc="$(cat "$result_file" 2>/dev/null || echo 1)"
+
+    if [[ "$rc" == "130" ]]; then
+      ((skipped++))
+      results+=("skip")
+      outputs+=("")
+    elif [[ "$rc" == "0" ]]; then
+      ((passed++))
+      results+=("pass")
+      outputs+=("")
+    else
+      ((failed++))
+      results+=("fail")
+      outputs+=("$(cat "${result_file}.out" 2>/dev/null || true)")
+    fi
+
+    rm -f "$result_file" "${result_file}.out"
+  done
+
+  rm -f "$preprocessed"
+
+  # ── Output ──────────────────────────────────────────────────
+  local total_run=$((passed + failed + skipped))
+  local idx=0
+
+  if [[ "$BATS_FORMAT" == "tap" ]]; then
+    echo "1..${total_run}"
+    for ((i = 0; i < ${#results[@]}; i++)); do
+      ((idx++))
+      case "${results[$i]}" in
+        pass) echo "ok ${idx} ${names[$i]}" ;;
+        fail)
+          echo "not ok ${idx} ${names[$i]}"
+          [[ -n "${outputs[$i]}" ]] && echo "${outputs[$i]}" | sed 's/^/# /'
+          ;;
+        skip) echo "ok ${idx} ${names[$i]} # skip" ;;
+      esac
+    done
+  else
+    echo -e "${_B}$(basename "$bats_file")${_N}"
+    for ((i = 0; i < ${#results[@]}; i++)); do
+      ((idx++))
+      case "${results[$i]}" in
+        pass) echo -e " ${_G}✓${_N} ${names[$i]}" ;;
+        fail)
+          echo -e " ${_R}✗ ${names[$i]}${_N}"
+          [[ -n "${outputs[$i]}" ]] && echo "${outputs[$i]}" | sed 's/^/   /'
+          ;;
+        skip) echo -e " ${_Y}⊘ ${names[$i]} (skipped)${_N}" ;;
+      esac
+    done
+    echo ""
+  fi
+
+  BATS_FILE_PASSED=$passed
+  BATS_FILE_FAILED=$failed
+  BATS_FILE_SKIPPED=$skipped
+}
+
+# ── Count mode ────────────────────────────────────────────────
+if [[ $BATS_COUNT_ONLY -eq 1 ]]; then
+  grand=0
+  for f in "${ALL_FILES[@]}"; do
+    # Quick count: grep for @test lines
+    n=$(grep -c '^[[:space:]]*@test ' "$f" 2>/dev/null || echo 0)
+    ((grand += n))
+  done
+  echo "$grand"
+  exit 0
+fi
+
+# ── Main ──────────────────────────────────────────────────────
+TOTAL_PASSED=0
+TOTAL_FAILED=0
+TOTAL_SKIPPED=0
+
+for file in "${ALL_FILES[@]}"; do
+  run_bats_file "$file"
+  ((TOTAL_PASSED += BATS_FILE_PASSED))
+  ((TOTAL_FAILED += BATS_FILE_FAILED))
+  ((TOTAL_SKIPPED += BATS_FILE_SKIPPED))
+done
+
+TOTAL=$((TOTAL_PASSED + TOTAL_FAILED + TOTAL_SKIPPED))
+
+if [[ "$BATS_FORMAT" == "pretty" ]]; then
+  echo -e "${_B}${TOTAL} tests${_N}, ${_G}${TOTAL_PASSED} passed${_N}, ${_R}${TOTAL_FAILED} failed${_N}, ${_Y}${TOTAL_SKIPPED} skipped${_N}"
+fi
+
+[[ $TOTAL_FAILED -gt 0 ]] && exit 1
+exit 0

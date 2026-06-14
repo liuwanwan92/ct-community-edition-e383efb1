@@ -1,0 +1,3 @@
+declare -x BATS_TEST_DESCRIPTION="version tracking: patch success updates ZBR_VERSION in settings.env"
+declare -x BATS_TEST_NAME="version tracking: patch success updates ZBR_VERSION in settings.env"
+declare -x ZBR_VERSION="1.1"

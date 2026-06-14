@@ -1,0 +1,3 @@
+declare -x BATS_TEST_DESCRIPTION="setup: after setup, settings.env has ZBR_VERSION for start version check"
+declare -x BATS_TEST_NAME="setup: after setup, settings.env has ZBR_VERSION for start version check"
+declare -x ZBR_VERSION="2.5"

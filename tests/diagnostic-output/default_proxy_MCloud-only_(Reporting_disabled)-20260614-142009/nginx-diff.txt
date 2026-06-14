@@ -1,0 +1,12 @@
+158,159c158,159
+<       set $upstream_default default-proxy-server;
+<       proxy_set_header Host default-proxy-host;
+---
+>       set $upstream_default stf-proxy:80;
+>       proxy_set_header Host stf-proxy;
+183,184c183
+< }
+< 
+---
+> }
+\ No newline at end of file

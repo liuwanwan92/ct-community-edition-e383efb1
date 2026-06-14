@@ -1,0 +1,3 @@
+8:    server_name localhost;
+158:      set $upstream_default default-proxy-server;
+159:      proxy_set_header Host default-proxy-host;
