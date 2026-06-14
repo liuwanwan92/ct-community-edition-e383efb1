@@ -1,0 +1,6 @@
+# stub mcloud stf-proxy nginx template. Literals targeted by patch 2.0 replace().
+server {
+    listen 80;
+    server_name localhost;
+#    ssl_certificate /etc/nginx/ssl/ssl.crt;
+}

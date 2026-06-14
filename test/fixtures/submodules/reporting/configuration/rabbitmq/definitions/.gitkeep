@@ -1,0 +1,2 @@
+# keep the rabbitmq definitions/ dir present so patch 1.1's
+# `cp 001-general-definition.json.original definitions/001-general-definition.json` succeeds.

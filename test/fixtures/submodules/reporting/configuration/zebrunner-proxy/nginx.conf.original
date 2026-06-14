@@ -1,0 +1,6 @@
+# stub reporting zebrunner-proxy nginx template.
+# Carries the literals patches 1.1/1.4/1.8 target via replace() (only used on the AWS-S3 path).
+proxy_set_header X-Amz-Content-Sha256 custom_secret_value;
+location /zebrunner/ {
+    proxy_pass http://minio:9000;
+}

@@ -1,0 +1,7 @@
+# stub logstash template. Literals targeted by patch 1.1 replace().
+input {
+  rabbitmq {
+    user => "rabbitmq-user"
+    password => "rabbitmq-password"
+  }
+}

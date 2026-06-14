@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Deterministic `curl` for MODE=dockerless tests. The install flow calls `curl -s ifconfig.me` to
+# auto-detect the host address when ZBR_HOSTNAME is empty; we return a fixed value so renders are
+# reproducible. Any other curl usage just succeeds with no output.
+
+for a in "$@"; do
+  case "$a" in
+    *ifconfig.me*) echo "203.0.113.10"; exit 0 ;;
+  esac
+done
+exit 0

@@ -6,3 +6,7 @@ backup/settings.env
 backup/*tar.gz
 NOTICE.txt
 setup.txt
+
+# test harness failure artifacts (keep the directory, ignore the dumps)
+test/artifacts/*
+!test/artifacts/.gitkeep

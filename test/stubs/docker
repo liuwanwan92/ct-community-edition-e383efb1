@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Fake `docker` used by MODE=dockerless tests. It lets the real install/upgrade scripts run their
+# genuine branches while turning Docker side effects into deterministic, assertable traces.
+#
+#   - Every invocation is appended to $ZBR_DOCKER_LOG as "docker <args>".
+#   - A DB migration apply (`... psql ... -f <file>`) appends basename(<file>) to $ZBR_MIGRATION_TRACE
+#     in call order — this is how tests assert migration ordering and idempotency.
+#   - Set ZBR_DOCKER_FAIL_RE to an extended regex; if it matches "docker <args>" this exits 1, so a
+#     test can simulate "postgres container not available", a failed `docker cp`, etc.
+#   - Everything else (stop/cp/rm/run/volume/network/compose/...) is logged and returns success.
+
+log="${ZBR_DOCKER_LOG:-/dev/null}"
+printf 'docker %s\n' "$*" >> "$log"
+
+if [[ -n "${ZBR_DOCKER_FAIL_RE:-}" && "docker $*" =~ ${ZBR_DOCKER_FAIL_RE} ]]; then
+  echo "fake-docker: forced failure (matched ZBR_DOCKER_FAIL_RE='${ZBR_DOCKER_FAIL_RE}')" >&2
+  exit 1
+fi
+
+args=("$@")
+is_psql=0
+mig=""
+i=0
+while [[ $i -lt ${#args[@]} ]]; do
+  case "${args[$i]}" in
+    psql|*/psql) is_psql=1 ;;
+    -f)          mig="${args[$((i + 1))]}" ;;
+  esac
+  i=$((i + 1))
+done
+if [[ $is_psql -eq 1 && -n "$mig" ]]; then
+  printf '%s\n' "$(basename "$mig")" >> "${ZBR_MIGRATION_TRACE:-/dev/null}"
+fi
+
+exit 0
