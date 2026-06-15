@@ -286,6 +286,9 @@
     sonarqube/zebrunner.sh start
 
     docker compose up -d
+
+    # Run post-start health check
+    health_check_all "fresh_install"
   }
 
   stop() {
@@ -641,7 +644,9 @@
       	  backup         Backup container
       	  restore        Restore container
           upgrade        Upgrade to the latest version of Zebrunner Community Edition
-      	  version        Version of components"
+      	  version        Version of components
+          status         Check health of all services
+          verify         Deep verification: health check + config compatibility"
       echo_telegram
       exit 0
   }
@@ -651,6 +656,7 @@ cd "${BASEDIR}" || exit
 
 # shellcheck disable=SC1091
 source patch/utility.sh
+source patch/health.sh
 source reporting/patch/settings.sh
 
 case "$1" in
@@ -683,6 +689,12 @@ case "$1" in
         ;;
     version)
         version
+        ;;
+    status)
+        status
+        ;;
+    verify)
+        verify
         ;;
     *)
         echo_help
