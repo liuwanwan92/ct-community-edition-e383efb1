@@ -1,0 +1,20 @@
+[submodule "sonarqube"]
+	path = sonarqube
+	url = https://github.com/zebrunner/sonarqube.git
+	branch = master
+[submodule "reporting"]
+	path = reporting
+	url = https://github.com/zebrunner/reporting.git
+	branch = #2186
+[submodule "jenkins"]
+	path = jenkins
+	url = https://github.com/zebrunner/jenkins-master.git
+	branch = master
+[submodule "mcloud"]
+	path = mcloud
+	url = https://github.com/zebrunner/mcloud.git
+	branch = master
+[submodule "selenoid"]
+	path = selenoid
+	url = https://github.com/zebrunner/selenoid.git
+	branch = master
