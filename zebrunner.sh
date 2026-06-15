@@ -641,6 +641,7 @@
       	  backup         Backup container
       	  restore        Restore container
           upgrade        Upgrade to the latest version of Zebrunner Community Edition
+          health         Run a read-only health/diagnostics check (add --static, --wait, --quiet)
       	  version        Version of components"
       echo_telegram
       exit 0
@@ -651,6 +652,7 @@ cd "${BASEDIR}" || exit
 
 # shellcheck disable=SC1091
 source patch/utility.sh
+source patch/healthcheck.sh
 source reporting/patch/settings.sh
 
 case "$1" in
@@ -683,6 +685,10 @@ case "$1" in
         ;;
     version)
         version
+        ;;
+    health)
+        zbr_health "${@:2}"
+        exit $?
         ;;
     *)
         echo_help
