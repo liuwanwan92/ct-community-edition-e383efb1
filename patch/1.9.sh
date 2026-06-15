@@ -91,7 +91,10 @@ if [[ ! -f reporting/.disabled ]] ; then
   cp reporting/.env.original reporting/.env
 
   docker stop reporting-service
-  sleep 3
+  # wait until reporting-service has fully released its DB connections, then
+  # ensure postgres is actually accepting connections before migrating.
+  wait_for_container_stopped reporting-service 60
+  wait_for_postgres
   docker cp patch/sql/reporting-1.26-db-migration.sql postgres:/tmp
   if [[ $? -ne 0 ]]; then
     echo "ERROR! Unable to proceed upgrade as postgres container not available."

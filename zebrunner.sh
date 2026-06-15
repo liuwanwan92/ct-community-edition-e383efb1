@@ -286,6 +286,9 @@
     sonarqube/zebrunner.sh start
 
     docker compose up -d
+
+    # gate the deployment on real readiness instead of returning immediately
+    verify || exit 1
   }
 
   stop() {
@@ -537,7 +540,10 @@
     # IMPORTANT! Increment latest verification to new version, i.e. p1_3, p1_4 etc to verify latest upgrade status
     if [[ ${p2_5} -eq 2 ]]; then
       echo "No need to restart service as nothing was upgraded."
-      exit -1
+      # still verify readiness: an upgrade that reused existing config can leave
+      # a component half-initialized even though no patch reported work to do.
+      verify
+      exit $?
     fi
 
     echo_warning "Your services needs to restart to finish important updates."
@@ -565,6 +571,121 @@
       $(reporting/zebrunner.sh version)
       $(selenoid/zebrunner.sh version)
       $(sonarqube/zebrunner.sh version)"
+  }
+
+  verify() {
+    if [ ! -f .env ]; then
+      echo_warning "You have to setup services in advance using: ./zebrunner.sh setup"
+      echo_telegram
+      exit -1
+    fi
+
+    if ! command -v docker >/dev/null 2>&1; then
+      echo_warning "docker is not available on PATH; cannot verify services."
+      exit -1
+    fi
+
+    # load enabled components (ZBR_*_ENABLED) and connection settings
+    source backup/settings.env
+
+    local base="${ZBR_PROTOCOL}://localhost:${ZBR_PORT}"
+    local failures=0
+
+    echo
+    echo "      Verifying post-deployment readiness"
+    echo "      (timeout=${ZBR_VERIFY_TIMEOUT}s per probe, interval=${ZBR_VERIFY_INTERVAL}s; override via ZBR_VERIFY_TIMEOUT / ZBR_VERIFY_INTERVAL)"
+    echo
+
+    # nginx is always deployed via the root docker-compose.yml
+    verify_container "nginx" "nginx" || failures=$((failures + 1))
+
+    # reporting: deep readiness (postgres accepting connections + HTTP 200)
+    if [[ "$ZBR_REPORTING_ENABLED" -eq 1 && ! -f reporting/.disabled ]]; then
+      verify_reporting "$base" || failures=$((failures + 1))
+    fi
+
+    # other enabled components: container running/healthy gate
+    if [[ "$ZBR_JENKINS_ENABLED" -eq 1 && ! -f jenkins/.disabled ]]; then
+      verify_container "jenkins" "jenkins-master" || failures=$((failures + 1))
+    fi
+    if [[ "$ZBR_SONARQUBE_ENABLED" -eq 1 && ! -f sonarqube/.disabled ]]; then
+      verify_container "sonarqube" "sonarqube" || failures=$((failures + 1))
+    fi
+    if [[ "$ZBR_SELENOID_ENABLED" -eq 1 && ! -f selenoid/.disabled ]]; then
+      verify_container "selenoid" "selenoid" || failures=$((failures + 1))
+    fi
+    if [[ "$ZBR_MCLOUD_ENABLED" -eq 1 && ! -f mcloud/.disabled ]]; then
+      verify_container "mcloud" "stf-proxy" || failures=$((failures + 1))
+    fi
+
+    echo
+    if [[ $failures -gt 0 ]]; then
+      echo_warning "Post-deployment verification FAILED for ${failures} component(s). Review the logs above."
+      echo_telegram
+      return 1
+    fi
+
+    echo "      SUCCESS! All enabled components are ready."
+    return 0
+  }
+
+  # container running + healthy gate, with one-shot restart recovery
+  verify_container() {
+    local label=$1
+    local container=$2
+
+    if wait_for_container_running "$container" && wait_for_container_healthy "$container"; then
+      echo "      [OK] ${label} (${container})"
+      return 0
+    fi
+
+    echo_warning "${label} (${container}) is not ready yet. Collecting diagnostics."
+    dump_container_logs "$container"
+
+    if [[ "$ZBR_VERIFY_RESTART_ON_FAIL" -eq 1 ]]; then
+      restart_container "$container"
+      if wait_for_container_running "$container" && wait_for_container_healthy "$container"; then
+        echo "      [OK] ${label} (${container}) recovered after restart"
+        return 0
+      fi
+    fi
+
+    echo_warning "ERROR! ${label} (${container}) did not become ready."
+    return 1
+  }
+
+  # reporting deep readiness: postgres connections + reporting HTTP endpoint
+  verify_reporting() {
+    local base=$1
+
+    if _verify_reporting_probes "$base"; then
+      echo "      [OK] reporting (postgres + ${base}/)"
+      return 0
+    fi
+
+    echo_warning "reporting is not ready yet. Collecting diagnostics."
+    dump_container_logs "postgres"
+    dump_container_logs "reporting-service"
+
+    if [[ "$ZBR_VERIFY_RESTART_ON_FAIL" -eq 1 ]]; then
+      restart_container "reporting-service"
+      if _verify_reporting_probes "$base"; then
+        echo "      [OK] reporting recovered after restart"
+        return 0
+      fi
+    fi
+
+    echo_warning "ERROR! reporting did not become ready (postgres / reporting-service / HTTP)."
+    return 1
+  }
+
+  _verify_reporting_probes() {
+    local base=$1
+    wait_for_container_running "postgres" \
+      && wait_for_postgres \
+      && wait_for_container_running "reporting-service" \
+      && wait_for_container_healthy "reporting-service" \
+      && wait_for_http "${base}/" "$ZBR_VERIFY_TIMEOUT" "200"
   }
 
   enableLayer() {
@@ -641,6 +762,7 @@
       	  backup         Backup container
       	  restore        Restore container
           upgrade        Upgrade to the latest version of Zebrunner Community Edition
+          verify         Verify post-deployment readiness of running services
       	  version        Version of components"
       echo_telegram
       exit 0
@@ -683,6 +805,10 @@ case "$1" in
         ;;
     version)
         version
+        ;;
+    verify)
+        verify
+        exit $?
         ;;
     *)
         echo_help

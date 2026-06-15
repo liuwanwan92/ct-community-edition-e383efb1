@@ -2,6 +2,11 @@
 
 BASEDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
+# shellcheck disable=SC1091
+source "${BASEDIR}/../utility.sh"
+
+# ensure postgres is actually accepting connections before applying the hotfix
+wait_for_postgres
 
 docker cp $BASEDIR/347.sql postgres:/tmp
 if [[ $? -ne 0 ]]; then
