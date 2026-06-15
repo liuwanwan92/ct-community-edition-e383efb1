@@ -286,6 +286,13 @@
     sonarqube/zebrunner.sh start
 
     docker compose up -d
+
+    echo
+    echo_warning "Running post-start diagnostics..."
+    echo
+    # shellcheck disable=SC1091
+    source diagnostics.sh
+    diagnostics_main
   }
 
   stop() {
@@ -545,6 +552,8 @@
     if [[ $? -eq 1 ]]; then
       down
       start
+    else
+      echo_warning "Remember to run './zebrunner.sh diagnostics' after you restart services."
     fi
 
   }
@@ -641,7 +650,8 @@
       	  backup         Backup container
       	  restore        Restore container
           upgrade        Upgrade to the latest version of Zebrunner Community Edition
-      	  version        Version of components"
+      	  version        Version of components
+          diagnostics    Run health checks on all services and entry links"
       echo_telegram
       exit 0
   }
@@ -683,6 +693,11 @@ case "$1" in
         ;;
     version)
         version
+        ;;
+    diagnostics)
+        # shellcheck disable=SC1091
+        source diagnostics.sh
+        diagnostics_main
         ;;
     *)
         echo_help
